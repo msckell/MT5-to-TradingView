@@ -55,6 +55,7 @@ orientar a un agente de IA que va a tocar el código, no para explicar el produc
 ├─ app/gui.py                GUI vieja de Tkinter — fallback sin dependencias
 ├─ app/mt5_to_tradingview.py el engine (además corre como menú de consola)
 ├─ mql5/SLTPLogger.mq5
+├─ tests/                    unittest, sin MT5 ni TV: python -m unittest discover tests
 ├─ tools/install.ps1 · tools/make_logo.py
 ├─ docs/design/              el design canvas del que sale la GUI Qt
 ├─ assets/                   icon.ico + logo-wide.png / logo-icon.png
@@ -90,6 +91,12 @@ Mon+Tue+Wed / Thu+Fri).
 propio `QThread` y vuelve por señales; `engine.log` se reapunta a una señal para que
 todo el pipeline caiga en el drawer de log. Si agregás una llamada a MT5, va como slot
 del worker, no en el handler del botón.
+
+**La línea violeta tiene su propio tiempo.** `ts_salida_s_utc` (= `visual_exit_s_utc`)
+se estira a entrada + 120 s en trades de menos de un minuto para que negra/roja/verde no
+caigan en una sola vela; la violeta NO lo usa: va de `exit_line_desde_s_utc` (apertura de
+la vela real de salida) a `exit_line_hasta_s_utc` (+ `exit_line_duration_candles`). Si se
+cambia el JSON, actualizar también la skill `trades` (`~/.claude/skills/trades/SKILL.md`).
 
 ## Reglas duras
 

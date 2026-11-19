@@ -701,6 +701,22 @@ def build_trade_records(
                 and abs(exit_price - tp_price) > min_diff
             )
 
+            # The purple line gets its OWN time span, anchored to the candle the trade
+            # really closed in. It must NOT use visual_exit_s_utc: that one is pushed to
+            # entry + 120 s on sub-minute trades (so the black/red/green lines never
+            # collapse into one candle), which used to drag the purple line 1-2 candles
+            # to the right of the real exit. We send the candle's open time, not the raw
+            # second, so the result doesn't depend on how TradingView rounds a time
+            # that falls inside a bar.
+            candle_s = int(config["timeframe"]) * 60
+            exit_candle_s = exit_s_utc - exit_s_utc % candle_s
+            exit_line_from_s_utc = exit_candle_s if has_exit_line else None
+            exit_line_to_s_utc = (
+                exit_candle_s + int(config["exit_line_duration_candles"]) * candle_s
+                if has_exit_line
+                else None
+            )
+
             records.append(
                 {
                     "position_id": raw["position_id"],
@@ -723,6 +739,8 @@ def build_trade_records(
                     "profit": raw["profit_net"],
                     "exit_line": has_exit_line,
                     "exit_line_precio": exit_price if has_exit_line else None,
+                    "exit_line_from_s_utc": exit_line_from_s_utc,
+                    "exit_line_to_s_utc": exit_line_to_s_utc,
                 }
             )
         except Exception as e:
@@ -987,6 +1005,8 @@ def build_prompt(filtered: list[dict[str, Any]], config: dict[str, Any]) -> str:
                 "profit": _round2(r["profit"]),
                 "exit_line": bool(r["exit_line"]),
                 "exit_line_precio": _round2(r["exit_line_precio"]) if r["exit_line"] else None,
+                "exit_line_desde_s_utc": r["exit_line_from_s_utc"],
+                "exit_line_hasta_s_utc": r["exit_line_to_s_utc"],
             }
         )
 
@@ -995,7 +1015,11 @@ def build_prompt(filtered: list[dict[str, Any]], config: dict[str, Any]) -> str:
     # Visible-range hint: span every trade's time (+15% padding, min 15 min) so the
     # agent can position the chart before drawing — off-screen candles get their
     # lines silently dropped by TradingView.
-    _all_ts = [r["entry_s_utc"] for r in filtered] + [r["visual_exit_s_utc"] for r in filtered]
+    _all_ts = (
+        [r["entry_s_utc"] for r in filtered]
+        + [r["visual_exit_s_utc"] for r in filtered]
+        + [r["exit_line_to_s_utc"] for r in filtered if r["exit_line"]]
+    )
     _rng_from, _rng_to = min(_all_ts), max(_all_ts)
     _pad = max(int((_rng_to - _rng_from) * 0.15), 900)
     view_from, view_to = _rng_from - _pad, _rng_to + _pad
@@ -1004,8 +1028,6 @@ def build_prompt(filtered: list[dict[str, Any]], config: dict[str, Any]) -> str:
     tp_color = config["colors"]["tp_zone"]
     exit_color = config["colors"]["exit_line"]
     exit_dur_candles = int(config["exit_line_duration_candles"])
-    tf_minutes = int(config["timeframe"])
-    exit_dur_s = exit_dur_candles * tf_minutes * 60
     sym = config["symbol_tradingview"]
     tf = config["timeframe"]
 
@@ -1078,8 +1100,12 @@ def build_prompt(filtered: list[dict[str, Any]], config: dict[str, Any]) -> str:
         "   Marks where the trade ACTUALLY closed when that was neither the SL nor\n"
         "   the TP (early/manual close, trailing, or a slipped fill past the SL).\n"
         "   It can sit ABOVE or BELOW the entry — draw it wherever exit_line_precio is.\n"
-        "   - point:  { time: ts_salida_s_utc,           price: exit_line_precio }\n"
-        f"   - point2: {{ time: ts_salida_s_utc + {exit_dur_s}, price: exit_line_precio }}\n"
+        "   Its LEFT end is the candle the trade really closed in; the right end is\n"
+        f"   {exit_dur_candles} candles later. Both times come ready in the JSON — use them\n"
+        "   as-is. Do NOT use ts_salida_s_utc for this line (on trades shorter than a\n"
+        "   minute it is pushed past the real exit).\n"
+        "   - point:  { time: exit_line_desde_s_utc, price: exit_line_precio }\n"
+        "   - point2: { time: exit_line_hasta_s_utc, price: exit_line_precio }\n"
         f"   - linecolor: \"{exit_color}\" (purple) ; linewidth: 2 ; linestyle: 0 (solid)\n"
         "\n"
         "Do NOT delete anything existing. Do NOT modify anything existing. ONLY add.\n"
