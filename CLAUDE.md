@@ -4,10 +4,11 @@
 
 ## Qué es
 
-Script que lee los trades cerrados de XAU/USD desde MetaTrader 5, arma un prompt
-estructurado y lo copia al clipboard. El trader lo pega en Claude Code (con el MCP
-`tradingview-mcp` activo) y este dibuja las posiciones (entry/SL/TP/exit) en el chart
-de TradingView. No es un robot — no abre, modifica ni cierra órdenes; es una
+Script que lee los trades cerrados de XAU/USD desde MetaTrader 5, los escribe en un JSON
+local (`imports/`, gitignored) y copia al clipboard un prompt corto con la ruta. El trader
+lo pega en Claude Code (con el MCP `tradingview-mcp` activo), que hace UNA llamada a
+`draw_trades`: posiciones nativas Long/Short, anotación TP/SL/R/C y línea violeta en el
+chart de TradingView. No es un robot — no abre, modifica ni cierra órdenes; es una
 herramienta de review post-trade.
 
 Es **este** el repo en uso hoy. Vive en GitHub: `msckell/MT5-to-TradingView`
@@ -91,6 +92,24 @@ Mon+Tue+Wed / Thu+Fri).
 propio `QThread` y vuelve por señales; `engine.log` se reapunta a una señal para que
 todo el pipeline caiga en el drawer de log. Si agregás una llamada a MT5, va como slot
 del worker, no en el handler del botón.
+
+**Dos modos de dibujo** (`draw_mode` en `config.json`). `native` (default): `generate_prompt()`
+calcula el Reach con ticks de MT5, escribe el JSON y arma el prompt corto. `lines`: el
+método viejo de líneas (`build_prompt()`), que se conserva como respaldo. Las tres entradas
+(Qt, Tk, consola) llaman a `generate_prompt()`.
+
+**El JSON es un contrato con otro repo.** Lo valida y dibuja `src/core/trades.js` del MCP. Si
+cambia el formato, subir `IMPORT_SCHEMA_VERSION` acá y `SCHEMA_VERSION` allá. Nunca lleva
+número de cuenta, saldo, nombre ni USD: la cuenta va como hash corto (`account_key()`), y
+ese hash es parte del título que evita duplicados en TradingView: no cambiar cómo se calcula.
+
+**SL y TP.** SL = el primero que se puso; TP = el último. Si no hay uno válido, distancia
+default desde la entrada (150 / 400 puntos) y queda marcado `*_calculated` (en la anotación,
+`n/a`). Nunca se usa el precio de cierre como SL ni como TP.
+
+**Reach (R).** Máximo Bid (Long) o mínimo Ask (Short) entre los milisegundos reales de
+entrada y salida, nunca menor a 0. Sin ticks a ambos lados o con un hueco en el medio es
+`None` → `n/a`; no se estima con velas.
 
 **La línea violeta tiene su propio tiempo.** `ts_salida_s_utc` (= `visual_exit_s_utc`)
 se estira a entrada + 120 s en trades de menos de un minuto para que negra/roja/verde no

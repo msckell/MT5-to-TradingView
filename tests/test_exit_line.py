@@ -25,9 +25,8 @@ import mt5_to_tradingview as engine  # noqa: E402
 CONFIG = {
     "symbol_tradingview": "ICMARKETS:XAUUSD",
     "timeframe": "1",
-    "default_sl_points": 200,
+    "default_sl_points": 150,
     "default_tp_points": 400,
-    "tp_as_close_threshold_points": 200,
     "point_size": 0.01,
     "min_diff_for_exit_line": 0.05,
     "colors": {"sl_zone": "#9598A1", "tp_zone": "#009688", "exit_line": "#9C27B0"},

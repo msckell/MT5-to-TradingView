@@ -3,6 +3,7 @@ config.json
 
 # Runtime / generated
 prompt_clipboard.txt
+imports/
 sltp_log.csv
 .sltp_log_*.tmp
 

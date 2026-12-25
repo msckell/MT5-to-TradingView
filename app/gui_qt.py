@@ -728,6 +728,7 @@ class EngineWorker(QObject):
     connection = Signal(bool, str, str)          # ok, symbol, server
     week_loaded = Signal(int, object, object)    # weeks_back, records, monday
     cache_cleaned = Signal(bool, int, int)
+    prompt_ready = Signal(str, str, int, int)    # prompt, range label, trades, exit lines
     failed = Signal(str)
 
     def __init__(self, config: dict, user_tz) -> None:
@@ -736,6 +737,7 @@ class EngineWorker(QObject):
         self.user_tz = user_tz
         self.symbol = config["symbol_mt5"]
         self.connected = False
+        self.account: str | None = None  # the account the loaded week belongs to
 
     @Slot()
     def start(self) -> None:
@@ -769,6 +771,7 @@ class EngineWorker(QObject):
         if not self.connected:
             return
         try:
+            self.account = engine.account_key()
             monday, friday = engine.get_business_week_range(self.user_tz, weeks_back=weeks_back)
             deals = engine.fetch_deals(self.symbol, monday, friday)
             trades_raw = engine.pair_deals_into_trades(deals) if deals else []
@@ -784,6 +787,18 @@ class EngineWorker(QObject):
         except Exception as exc:  # noqa: BLE001 — surface it, never die silently
             self.logged.emit("ERROR", str(exc))
             self.failed.emit(str(exc))
+
+    @Slot(str, object)
+    def generate(self, label: str, records: list) -> None:
+        # Reads the ticks of every trade (its reach), so it belongs on this thread.
+        try:
+            prompt = engine.generate_prompt(records, self.config, expected_account=self.account)
+        except Exception as exc:  # noqa: BLE001 — surface it, never die silently
+            self.logged.emit("ERROR", str(exc))
+            self.failed.emit(str(exc))
+            return
+        exits = sum(1 for r in records if r["exit_line"])
+        self.prompt_ready.emit(prompt, label, len(records), exits)
 
     @Slot()
     def clean_cache(self) -> None:
@@ -808,6 +823,7 @@ class MainWindow(QWidget):
     request_connect = Signal()
     request_week = Signal(int)
     request_clean = Signal()
+    request_prompt = Signal(str, object)         # range label, records
     request_shutdown = Signal()
 
     def __init__(self) -> None:
@@ -1237,10 +1253,12 @@ class MainWindow(QWidget):
         self.worker.connection.connect(self.on_connection)
         self.worker.week_loaded.connect(self.on_week_loaded)
         self.worker.cache_cleaned.connect(self.on_cache_cleaned)
+        self.worker.prompt_ready.connect(self.on_prompt_ready)
         self.worker.failed.connect(self.on_failed)
         self.request_connect.connect(self.worker.connect_mt5)
         self.request_week.connect(self.worker.load_week)
         self.request_clean.connect(self.worker.clean_cache)
+        self.request_prompt.connect(self.worker.generate)
         self.request_shutdown.connect(self.worker.shutdown)
         self._qthread.start()
         self.empty_state.show_state(IC_MONITOR, "Connecting to MetaTrader 5…",
@@ -1474,18 +1492,20 @@ class MainWindow(QWidget):
         if not self.connected:
             self.set_status("err", "Not connected to MT5")
             return
+        if not self.generate_btn.isEnabled():
+            return  # Enter while the worker is still busy
         label, filtered = self._current_selection()
         if not filtered:
             self.set_status("warn", "Nothing to draw for this range")
             return
-        try:
-            prompt = engine.build_prompt(filtered, self.config)
-        except Exception as exc:  # noqa: BLE001 — never take the window down
-            self._append_log("ERROR", str(exc))
-            self.set_status("err", "Could not build the prompt", hint="— see the log")
-            return
-        exits = sum(1 for r in filtered if r["exit_line"])
-        self._append_log("OK", f"{label}: {len(filtered)} trades · {exits} exit line"
+        self._set_busy(True)
+        self.set_status("busy", "Preparing the trades…")
+        self.request_prompt.emit(label, filtered)
+
+    @Slot(str, str, int, int)
+    def on_prompt_ready(self, prompt: str, label: str, trades: int, exits: int) -> None:
+        self._set_busy(False)
+        self._append_log("OK", f"{label}: {trades} trades · {exits} exit line"
                                + ("" if exits == 1 else "s"))
         if engine.copy_to_clipboard(prompt):
             self.set_status("ok", "Prompt copied", f"{len(prompt):,} chars",

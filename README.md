@@ -2,9 +2,9 @@
 
 **Pull your closed XAU/USD trades out of MetaTrader 5 and draw them on a TradingView chart automatically — entry, exit, stop-loss and take-profit — through an MCP-powered drawing agent.**
 
-After a trading week, reviewing your executions means manually re-plotting every position on the chart. This tool removes that busywork: it reads the week's closed trades straight from the MT5 terminal, reconstructs each position (including the *original* SL and the *final* TP), converts every timestamp to the exact Unix seconds TradingView expects, and hands a ready-to-draw instruction set to an MCP that renders the lines on the chart.
+After a trading week, reviewing your executions means manually re-plotting every position on the chart. This tool removes that busywork: it reads the week's closed trades straight from the MT5 terminal, reconstructs each position (including the *original* SL and the *final* TP), converts every timestamp to the exact Unix seconds TradingView expects, and hands a file to an MCP tool that draws native, editable long/short positions on the chart.
 
-> **Scope.** Standalone review tool for discretionary XAU/USD trading. It reads from MT5 and produces drawing instructions — it never places, modifies, or closes orders.
+> **Scope.** Standalone review tool for discretionary XAU/USD trading. It reads from MT5 and produces drawing data — it never places, modifies, or closes orders.
 
 ---
 
@@ -23,26 +23,36 @@ flowchart LR
     A[MetaTrader 5<br/>closed deals] --> B[SLTPLogger.mq5<br/>logs SL/TP → CSV]
     A --> C[app/mt5_to_tradingview.py]
     B --> C
-    C -->|pairs deals · resolves SL/TP·<br/>converts timezones| D[Structured prompt<br/>copied to clipboard]
+    C -->|pairs deals · resolves SL/TP ·<br/>converts timezones · reads ticks| D[Trades file, local JSON<br/>+ short prompt on the clipboard]
     D --> E[Claude Code<br/>+ TradingView MCP]
-    E -->|draw_shape| F[TradingView chart<br/>entry · exit · SL · TP]
+    E -->|one draw_trades call| F[TradingView chart<br/>native positions · notes · exit lines]
 ```
 
 1. **An Expert Advisor (`mql5/SLTPLogger.mq5`)** runs on the MT5 chart and appends every stop-loss / take-profit change to a CSV, keyed by `position_id`. MT5's deal history doesn't retain the *original* SL once a position is closed, so this log is what lets the tool recover the real risk levels afterwards.
-2. **`app/mt5_to_tradingview.py`** connects to the terminal, fetches the closed XAU/USD deals for the chosen business week, and pairs entry/exit deals into complete trades. For each one it resolves the entry, exit, SL and TP (falling back to configurable defaults when the log has no row), and computes an optional "exit line".
-3. **Timestamps** are the tricky part. MT5 encodes deal times as server-local time labelled as UTC. The tool works out the broker's GMT offset for each trade's own date (ICMarkets' server clock is New York time + 7h, so it follows the US DST calendar: GMT+3 while New York is on DST, GMT+2 otherwise; the current value is cross-checked against a live tick) and converts everything to true Unix **seconds** UTC — the unit the TradingView MCP's `draw_shape` expects.
-4. **The result is a structured prompt** copied to the clipboard (with a Notepad fallback). You paste it into Claude Code (the recommended client), which has the TradingView MCP active, and it draws the positions on the chart.
+2. **`app/mt5_to_tradingview.py`** connects to the terminal, fetches the closed XAU/USD deals for the chosen business week, and pairs entry/exit deals into complete trades. For each one it resolves the entry, exit, SL and TP (falling back to configurable distances when no valid level can be recovered), its reach from the broker's ticks, and an optional "exit line".
+3. **Timestamps** are the tricky part. MT5 encodes deal times as server-local time labelled as UTC. The tool works out the broker's GMT offset for each trade's own date (ICMarkets' server clock is New York time + 7h, so it follows the US DST calendar: GMT+3 while New York is on DST, GMT+2 otherwise; the current value is cross-checked against a live tick) and converts everything to true Unix **seconds** UTC — the unit TradingView's drawing API expects.
+4. **The result is a local JSON file plus a short prompt** copied to the clipboard (with a Notepad fallback). You paste it into Claude Code (the recommended client, any MCP client works) and it makes a single `draw_trades` call with the path of the file. The model never reads or copies a price: the tool draws, checks every object against the file and returns a summary.
 
-## What it draws (and how you finish it)
+## What it draws
 
-Because the tool can't invoke TradingView's native long/short position tool, it draws each trade as a set of horizontal lines that you then "upgrade" with a couple of clicks:
+Each trade becomes up to three native TradingView objects, all editable and saved with your layout:
 
-- **Black line** — entry price.
-- **Red line** — your *first* stop-loss (the original risk, before any trailing).
-- **Green line** — the *last* take-profit you had set.
-- **Purple line** — only appears when your actual exit differed from both the TP and the SL (a manual close or a trailing exit); it marks the price you actually got out at.
+- **A long or short position** — your real entry, the *first* stop-loss you set (the original risk, before any trailing) and the *last* take-profit, from the entry candle to the exit candle. Colors are whatever your own long/short tool uses by default. Trades shorter than a minute are drawn two minutes wide so they stay visible.
+- **A note** with four numbers, in points of price movement:
 
-The workflow: run the script, let it draw the lines, then drop TradingView's long/short tool over them — snap the entry, stop and target onto the black/red/green lines — and keep the purple line as the real exit. In a few seconds you go from raw numbers to a fully marked-up review chart.
+  ```
+  TP: 700
+  SL: 100
+  R: 480
+  C: 230
+  ```
+
+  `TP` and `SL` are the distances to the target and the stop, or `n/a` when the level is only the default distance. `R` is the **reach**: how far price went in your favor while the trade was open (highest Bid for a long, lowest Ask for a short, from the broker's ticks between the exact entry and exit milliseconds, never below 0, `n/a` if MT5 has no complete ticks for it). `C` is where it closed, with its sign.
+- **A purple line** — only when the actual exit was neither the TP nor the SL (a manual close, break even, a trailing exit or a slipped fill). It marks the price you really got out at, starting on the real exit candle.
+
+Running it again is safe: every object carries the trade's id in its title, so trades already on the chart are skipped and an interrupted import is completed. Drawings you made by hand are never touched, which also means that a trade you had already drawn by hand is drawn again.
+
+**The fallback.** `"draw_mode": "lines"` in `config.json` brings back the original method: a long prompt that draws black / red / green / purple reference lines with `draw_shape`, for you to drop the long/short tool over.
 
 ## Why the Expert Advisor (and what you need to run it)
 
@@ -57,18 +67,18 @@ In practice:
 
 The actual on-chart drawing is done by the **[`tradingview-mcp`](https://github.com/tradesdontlie/tradingview-mcp)** MCP server, created by **[tradesdontlie](https://github.com/tradesdontlie)**. This project does **not** reimplement any of that — it builds the MT5 → prompt half of the pipeline and relies on their MCP for the TradingView side. All credit for the TradingView drawing/automation layer goes to them.
 
-## Why the batching (a real gotcha worth knowing)
+## History (a real gotcha worth knowing)
 
-TradingView only accepts and renders drawings for candles that are **inside the current viewport**. At the 1-minute timeframe only ~5 days of candles fit on screen, so a whole week can't be drawn in one shot — off-screen lines are silently dropped. The tool works around this by pushing trades in small batches (e.g. Mon+Tue+Wed, then Thu+Fri) that stay within what's visible.
+TradingView only knows the candles it has loaded, and a drawing placed on a time it doesn't have is silently moved to another candle. `draw_trades` loads the period first, and if a trade's candle still doesn't exist, it leaves that trade out and says so: a pending trade is better than one on the wrong date. On the 1-minute timeframe TradingView goes back roughly two weeks, so import each week soon after it ends.
 
-A second, related quirk: the MCP's `draw_shape` returns `success` even when a line didn't actually land, and TradingView drops drawings when it receives too many at once (~16 in parallel fails; ≤6 per batch is reliable). The generated prompt instructs the agent to draw **sequentially in small batches** rather than trusting the `success` response.
+In `lines` mode the generated prompt still draws sequentially in small batches.
 
 ## Requirements
 
 - Windows with **MetaTrader 5** (terminal logged into an account)
 - **Python 3.10+**
 - Python packages: see [`requirements.txt`](requirements.txt) — `MetaTrader5`, `pytz`, `pyperclip`
-- [Claude Code](https://claude.com/claude-code) **(recommended)** with the [`tradingview-mcp`](https://github.com/tradesdontlie/tradingview-mcp) server configured — or any MCP-capable client that can run that server and follow the drawing prompt
+- [Claude Code](https://claude.com/claude-code) **(recommended)** with the [`tradingview-mcp`](https://github.com/tradesdontlie/tradingview-mcp) server configured — or any MCP-capable client that can run that server. The native mode needs a build of that server that includes the `draw_trades` tool; with one that doesn't, set `"draw_mode": "lines"`
 - The TradingView desktop app
 - The `mql5/SLTPLogger.mq5` Expert Advisor attached and running in the MT5 desktop app while you trade (see [Why the Expert Advisor](#why-the-expert-advisor-and-what-you-need-to-run-it))
 
@@ -95,15 +105,18 @@ The app icon ships in `assets/icon.ico` and the installer applies it to the shor
 - `symbol_mt5` / `symbol_tradingview` — your broker's symbol on each platform (e.g. `XAUUSD` and `OANDA:XAUUSD`).
 - `sltp_log_path` — path to your MT5 `Common\Files\sltp_log.csv` (where the EA writes).
 - `server_offset_override` — leave `null` to auto-detect the broker's GMT offset (tuned for New York + 7h brokers like ICMarkets: GMT+3 while New York is on DST, GMT+2 otherwise). If your broker's clock works differently, set this to its fixed GMT offset (e.g. `2`).
-- `default_sl_points` / `default_tp_points` — fallback SL/TP distance (in points) when the EA log has no row for a trade.
+- `default_sl_points` / `default_tp_points` — distance from the entry (in points, 150 / 400) used when no valid SL / TP can be recovered. The zone is still drawn, and the note says `n/a`.
+- `min_diff_for_exit_line` — how far (in price) the close must be from both SL and TP to get a purple line.
+- `draw_mode` — `"native"` (default) or `"lines"`, the previous method, kept as a fallback.
+- `annotation` — the note next to each position: `color`, `font_size`, `bold`, `anchor` (price level it hangs from: `target`, `stop`, `entry`, `top` or `bottom`) and `offset_candles` (candles to the right of the position; negative puts it left of the entry).
 
-**Other instruments.** This tool is built and tested **only for XAU/USD (gold)**. It will technically run on any symbol you set via `symbol_mt5` / `symbol_tradingview`, but the **SL/TP fallback** — the default levels drawn when the EA log has no data for a trade — is calibrated to gold's price scale and has **not** been tested on other instruments, so don't rely on those fallback lines outside XAU/USD. Full multi-instrument support isn't there yet. It processes one symbol per run.
+**Other instruments.** This tool is built and tested **only for XAU/USD (gold)**. It will technically run on any symbol you set via `symbol_mt5` / `symbol_tradingview`, but the **SL/TP fallback** — the default levels drawn when the EA log has no data for a trade — is calibrated to gold's price scale and has **not** been tested on other instruments, so don't rely on those fallback levels outside XAU/USD. Full multi-instrument support isn't there yet. It processes one symbol per run.
 
 ## Usage
 
 Open MetaTrader 5 and log in, then double-click the **MT5 to TradingView (Trade.LINK)** shortcut created by the installer.
 
-Pick a week and a day range, click **Generate & copy prompt**. The trades show up in the table (entry, exit, side, P&L) and the drawing prompt lands on your clipboard. Open Claude Code, paste with `Ctrl+V`, press Enter — it verifies the chart and draws the trades.
+Pick a week and a day range, click **Generate & copy prompt**. The trades show up in the table (entry, exit, side, P&L) and the drawing prompt lands on your clipboard. Open Claude Code, paste with `Ctrl+V`, press Enter — the trades are drawn and you get a short summary (positions, notes and exit lines created, duplicates skipped, estimated levels, errors).
 
 The app is Qt (PySide6), built from the design in `docs/design/`. Every MetaTrader call runs on a worker thread, so the window never freezes while a week loads. The **Log** control in the status bar opens a drawer with the full engine output — that is where a missing SL/TP row shows up.
 
@@ -127,7 +140,9 @@ python app/mt5_to_tradingview.py # the engine's interactive console menu
 ├─ tools/
 │  ├─ install.ps1            deps + config + shortcut
 │  └─ make_logo.py           redraws the icon and logos from vector geometry
+├─ tests/                    unit tests, no MT5 or TradingView needed
 ├─ docs/design/              the design canvas the Qt app is built from
+├─ imports/                  generated trade files (gitignored)
 ├─ assets/                   icon.ico + logo PNGs (see assets/README.md)
 ├─ config.example.json       copy to config.json (gitignored) and edit
 └─ requirements.txt
@@ -142,7 +157,6 @@ python app/mt5_to_tradingview.py # the engine's interactive console menu
 
 ## Roadmap
 
-- A fully automated drawing path (no LLM in the loop) — prototyped separately, but not yet working (the MCP reports success without actually drawing).
 - Multi-symbol runs in a single pass.
 
 ## Credits

@@ -3,9 +3,8 @@
   "symbol_tradingview": "ICMARKETS:XAUUSD",
   "timeframe": "1",
   "user_timezone": "UTC",
-  "default_sl_points": 200,
+  "default_sl_points": 150,
   "default_tp_points": 400,
-  "tp_as_close_threshold_points": 200,
   "point_size": 0.01,
   "min_diff_for_exit_line": 0.05,
   "colors": {
@@ -16,6 +15,14 @@
     "exit_line": "#9C27B0"
   },
   "exit_line_duration_candles": 2,
+  "draw_mode": "native",
+  "annotation": {
+    "color": "#000000",
+    "font_size": 10,
+    "bold": true,
+    "anchor": "target",
+    "offset_candles": 1
+  },
   "delay_between_draws_ms": 200,
   "cdp_port": 9222,
   "sltp_log_path": "C:\\Users\\<YOUR_USER>\\AppData\\Roaming\\MetaQuotes\\Terminal\\Common\\Files\\sltp_log.csv",

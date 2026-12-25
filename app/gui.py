@@ -406,7 +406,7 @@ class MT5GUI:
                                    fg=GREEN if total >= 0 else RED)
             self._append(f"[OK] {scope}: {len(filtered)} trades  ·  ${total:+.2f}"
                          f"  ·  {exit_lines} exit lines", "OK")
-            prompt = engine.build_prompt(filtered, self.config)
+            prompt = engine.generate_prompt(filtered, self.config)
             copied = engine.copy_to_clipboard(prompt)
             if copied:
                 self._flash_button("Copied ✓", GREEN)

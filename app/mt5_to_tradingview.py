@@ -1,14 +1,14 @@
 """
 MT5 -> TradingView (clipboard bridge).
 
-Reads closed XAU/USD trades from MetaTrader 5, builds a structured prompt for
-Claude Code (which has the TradingView MCP active) and copies it to the
-clipboard. The user just pastes with Ctrl+V into Claude Code and it draws the
-positions automatically.
+Reads closed XAU/USD trades from MetaTrader 5, writes them to a local JSON file
+and copies a short prompt to the clipboard. The user pastes it into Claude Code
+(or any client with the TradingView MCP active), which makes one draw_trades call
+and gets every position drawn.
 
 The on-chart drawing is done by the tradingview-mcp server by tradesdontlie
-(https://github.com/tradesdontlie/tradingview-mcp); this script builds the
-MT5 -> prompt half of the pipeline.
+(https://github.com/tradesdontlie/tradingview-mcp); this script only reads MT5 and
+prepares the data. It never talks to TradingView.
 
 Usage:
     python app/mt5_to_tradingview.py   (console menu; the GUI is the main entry point)
@@ -16,11 +16,13 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import time as _time
-from datetime import date, datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -52,6 +54,24 @@ CONFIG_PATH = next(
     PROJECT_ROOT / "config.json",
 )
 FALLBACK_PROMPT_PATH = PROJECT_ROOT / "prompt_clipboard.txt"
+IMPORTS_DIR = PROJECT_ROOT / "imports"  # generated trade files (gitignored)
+
+# Used for any key missing in config.json, so an older config keeps working.
+CONFIG_DEFAULTS: dict[str, Any] = {
+    "default_sl_points": 150,
+    "default_tp_points": 400,
+    "draw_mode": "native",
+    "annotation": {},
+}
+ANNOTATION_DEFAULTS: dict[str, Any] = {
+    "color": "#000000",
+    "font_size": 10,
+    "bold": True,
+    "anchor": "target",
+    "offset_candles": 1,
+}
+IMPORT_SCHEMA_VERSION = 1  # must match SCHEMA_VERSION in tradingview-mcp's draw_trades
+EXIT_LINE_WIDTH = 2
 
 UTC_TZ = pytz.UTC
 NY_TZ = pytz.timezone("America/New_York")  # ICMarkets server clock = NY + 7h
@@ -143,10 +163,6 @@ def clean_old_sltp_cache(
 
     Returns (rows_kept, rows_deleted). On failure returns (-1, -1).
     """
-    import tempfile
-    import os
-    import time as _time
-
     path = Path(csv_path)
     if not path.exists():
         log("WARN", "No sltp_log.csv to clean.")
@@ -323,7 +339,7 @@ def load_config() -> dict[str, Any]:
         sys.exit(1)
     try:
         with CONFIG_PATH.open("r", encoding="utf-8") as f:
-            return json.load(f)
+            return {**CONFIG_DEFAULTS, **json.load(f)}
     except json.JSONDecodeError as e:
         log("ERROR", f"config.json invalid: {e}")
         sys.exit(1)
@@ -667,30 +683,9 @@ def build_trade_records(
             sl_price, sl_calc, sl_reason = _resolve_sl(raw_sl, entry_price, is_long, config, cached_sl)
             tp_price, tp_calc, tp_reason = _resolve_tp(raw_tp, entry_price, is_long, config, cached_tp)
 
-            # RED = the FIRST stop loss (the trade's fixed risk). We keep it exactly
-            # where it was set and NEVER move it to the exit. Only if no real SL was
-            # ever set (it had to be defaulted) do we fall back to marking the actual
-            # exit price as the realized risk line.
-            if sl_calc:  # sl_calc is True only when _resolve_sl had to fabricate a default
-                sl_price = exit_price
-                sl_calc = False
-                sl_reason = "exit price (no SL set)"
-
-            # TP fallback refinement — only when NO real TP was set AND the trade won:
-            #   • profit beyond the threshold -> treat the actual close AS the TP
-            #     (green line sits at the close; no separate exit line needed).
-            #   • profit below the threshold  -> keep the default TP as a reference
-            #     target; the exit line (violet) then marks where it really closed.
-            is_win = (is_long and exit_price > entry_price) or (
-                (not is_long) and exit_price < entry_price
-            )
-            if tp_calc and is_win:
-                profit_points = abs(exit_price - entry_price) / config["point_size"]
-                threshold = config.get("tp_as_close_threshold_points", 200)
-                if profit_points > threshold:
-                    tp_price = exit_price
-                    tp_calc = False
-                    tp_reason = "exit price (win, no TP set)"
+            # The SL is the FIRST stop loss (the trade's fixed risk) and never moves to the
+            # exit. When no valid SL or TP can be recovered, the default distance stands
+            # in for it and *_calculated marks the level as estimated, not real.
 
             # PURPLE = where the trade ACTUALLY closed, drawn whenever that price is
             # neither the stop loss nor the take profit (early/manual close, trailing,
@@ -728,6 +723,9 @@ def build_trade_records(
                     "entry_s_utc": entry_s_utc,
                     "exit_s_utc": exit_s_utc,
                     "visual_exit_s_utc": visual_exit_s_utc,
+                    # Raw deal times: ticks share this clock, so the reach needs no conversion.
+                    "entry_server_msc": _deal_time_msc(entry),
+                    "exit_server_msc": _deal_time_msc(exit_d),
                     "entry_price": entry_price,
                     "exit_price": exit_price,
                     "sl_price": sl_price,
@@ -756,32 +754,17 @@ def assign_indices_and_log(records: list[dict[str, Any]], config: dict[str, Any]
     for i, r in enumerate(records, start=1):
         r["idx"] = i
 
-        # SL diagnostics: distinguish "no SL in the EA log" (red drawn at the exit,
-        # no violet) from a fabricated default, so a wrong-looking chart is explainable.
-        if r["sl_reason"] == "exit price (no SL set)":
-            log(
-                "WARN",
-                f"Trade #{i}: no original SL in the EA log -> RED drawn at the exit "
-                f"price (no violet). Check the EA was running when the SL was set.",
-            )
-        elif r["sl_calculated"]:
-            log(
-                "WARN",
-                f"Trade #{i}: invalid SL ({r['sl_reason']}) -> default {config['default_sl_points']}pts applied",
-            )
-
-        # TP diagnostics.
-        if r["tp_reason"] == "exit price (win, no TP set)":
-            log(
-                "INFO",
-                f"Trade #{i}: no TP set, win past threshold -> GREEN drawn at the close "
-                f"(treated as the TP).",
-            )
-        elif r["tp_calculated"]:
-            log(
-                "WARN",
-                f"Trade #{i}: no valid TP ({r['tp_reason']}) -> default {config['default_tp_points']}pts target drawn",
-            )
+        for level, reason, calculated in (
+            ("SL", r["sl_reason"], r["sl_calculated"]),
+            ("TP", r["tp_reason"], r["tp_calculated"]),
+        ):
+            if calculated:
+                points = config[f"default_{level.lower()}_points"]
+                log(
+                    "WARN",
+                    f"Trade #{i}: no valid {level} ({reason}) -> estimated at {points} pts "
+                    f"from the entry. Check the EA was running when it was set.",
+                )
         if r["entry_dt"].date() != r["exit_dt"].date():
             log(
                 "INFO",
@@ -978,7 +961,217 @@ def show_timestamps_detail(filtered: list[dict[str, Any]]) -> None:
 
 
 # ----------------------------------------------------------------------
-# Prompt building for Claude Code
+# Reach (maximum favorable excursion) from broker ticks
+# ----------------------------------------------------------------------
+REACH_MAX_GAP_MS = 10 * 60 * 1000  # a longer hole without ticks is missing data
+REACH_ATTEMPTS = 3
+REACH_RETRY_BUDGET_S = 8.0  # total waiting per run, however many trades lack ticks
+DAY_MS = 24 * 3600 * 1000
+
+
+def _to_points(distance: float, config: dict[str, Any]) -> int:
+    return int(round(distance / config["point_size"]))
+
+
+def _reach_from_ticks(
+    ticks: Any, entry_msc: int, exit_msc: int, entry_price: float, is_long: bool,
+    config: dict[str, Any],
+) -> Optional[int]:
+    """Best favorable move in points between entry and exit, or None if the ticks don't cover it.
+
+    Long: highest Bid - entry. Short: entry - lowest Ask. Never below 0.
+    Covered means there are ticks right before the entry and right after the exit, with no
+    hole in between: a 2-second trade without a single price change is a real 0, while a
+    trade MT5 has no history for is unknown.
+    """
+    if ticks is None or len(ticks) == 0:
+        return None
+    ticks = ticks[(ticks["bid"] > 0) & (ticks["ask"] > 0)]
+    times = ticks["time_msc"].astype("int64")
+    before = times[times <= entry_msc]
+    after = times[times >= exit_msc]
+    if len(before) == 0 or len(after) == 0:
+        return None
+    span = times[(times >= before[-1]) & (times <= after[0])]
+    for start, end in zip(span[:-1], span[1:]):
+        # The daily break (server midnight) and the weekend are legitimately empty.
+        if end - start > REACH_MAX_GAP_MS and start // DAY_MS == end // DAY_MS:
+            return None
+
+    inside = ticks[(times >= entry_msc) & (times <= exit_msc)]
+    if len(inside) == 0:
+        return 0
+    best = float(inside["bid"].max()) - entry_price if is_long else entry_price - float(inside["ask"].min())
+    return max(0, _to_points(best, config))
+
+
+def attach_reach(records: list[dict[str, Any]], config: dict[str, Any]) -> None:
+    """Sets r["reach_points"] (int, or None when unknown) on every record. Reads MT5 only."""
+    symbol = config["symbol_mt5"]
+    waited = 0.0
+    for r in records:
+        entry_msc, exit_msc = r["entry_server_msc"], r["exit_server_msc"]
+        is_long = r["tipo"] == "Long"
+        # Server epochs go in as if they were UTC, the way MT5 stores them.
+        start = datetime.fromtimestamp((entry_msc - REACH_MAX_GAP_MS) // 1000, timezone.utc)
+        end = datetime.fromtimestamp((exit_msc + REACH_MAX_GAP_MS) // 1000 + 1, timezone.utc)
+        reach = None
+        for attempt in range(REACH_ATTEMPTS):
+            ticks = mt5.copy_ticks_range(symbol, start, end, mt5.COPY_TICKS_ALL)
+            reach = _reach_from_ticks(ticks, entry_msc, exit_msc, r["entry_price"], is_long, config)
+            if reach is not None or attempt == REACH_ATTEMPTS - 1 or waited >= REACH_RETRY_BUDGET_S:
+                break
+            _time.sleep(1.0)  # the first request makes MT5 download that day's ticks
+            waited += 1.0
+        r["reach_points"] = reach
+
+        name = f"Trade #{r.get('idx', '?')}"
+        if reach is None:
+            log("WARN", f"{name}: MT5 has no complete tick history for it -> R: n/a")
+        elif _close_points(r, config) > reach:
+            log("WARN", f"{name}: closed at {_close_points(r, config)} pts, beyond its reach of {reach} "
+                        f"(a fill better than the quoted price). Both kept as they are.")
+    known = sum(1 for r in records if r["reach_points"] is not None)
+    log("OK", f"Reach calculated: {known}/{len(records)}")
+
+
+# ----------------------------------------------------------------------
+# Trades file for the draw_trades MCP tool
+# ----------------------------------------------------------------------
+def _price(value: float, config: dict[str, Any]) -> float:
+    """Rounds to the decimals of point_size (0.01 -> 2)."""
+    text = f"{config['point_size']:.10f}".rstrip("0")
+    return round(float(value), len(text.split(".")[1]))
+
+
+def _close_points(r: dict[str, Any], config: dict[str, Any]) -> int:
+    """Signed result of the trade in points of price movement (not money)."""
+    direction = 1 if r["tipo"] == "Long" else -1
+    return _to_points((_price(r["exit_price"], config) - _price(r["entry_price"], config)) * direction, config)
+
+
+def account_key() -> Optional[str]:
+    """Short id that tells accounts apart without writing the account number anywhere."""
+    info = mt5.account_info()
+    if info is None:
+        return None
+    return hashlib.sha256(f"{info.login}@{info.server}".encode("utf-8")).hexdigest()[:8]
+
+
+def build_import(records: list[dict[str, Any]], config: dict[str, Any], account: str) -> dict[str, Any]:
+    """The JSON that draw_trades reads. No account number, balance, name or money."""
+    trades = []
+    for r in records:
+        entry = _price(r["entry_price"], config)
+
+        def level(kind: str) -> dict[str, Any]:
+            price = _price(r[f"{kind}_price"], config)
+            return {
+                "price": price,
+                "points": _to_points(abs(price - entry), config),
+                "estimated": bool(r[f"{kind}_calculated"]),
+            }
+
+        trades.append(
+            {
+                "position_id": int(r["position_id"]),
+                "side": r["tipo"].lower(),
+                "label": f"#{r['idx']} {r['tipo']} {r['entry_dt'].strftime('%d/%m %H:%M')}",
+                "entry": {"time": r["entry_s_utc"], "price": entry},
+                "exit": {"time": r["exit_s_utc"], "price": _price(r["exit_price"], config)},
+                "visual_exit_time": r["visual_exit_s_utc"],
+                "stop": level("sl"),
+                "target": level("tp"),
+                "exit_line": {
+                    "from": r["exit_line_from_s_utc"],
+                    "to": r["exit_line_to_s_utc"],
+                    "price": _price(r["exit_line_precio"], config),
+                } if r["exit_line"] else None,
+                "reach_points": r["reach_points"],
+                "close_points": _close_points(r, config),
+            }
+        )
+    return {
+        "schema_version": IMPORT_SCHEMA_VERSION,
+        "generator": "Trade.LINK",
+        "account": account,
+        "symbol": config["symbol_tradingview"],
+        "timeframe": str(config["timeframe"]),
+        "point_size": config["point_size"],
+        "style": {
+            "exit_line": {"color": config["colors"]["exit_line"], "width": EXIT_LINE_WIDTH},
+            "annotation": {**ANNOTATION_DEFAULTS, **(config.get("annotation") or {})},
+        },
+        "trades": trades,
+    }
+
+
+def write_import(data: dict[str, Any], records: list[dict[str, Any]], folder: Optional[Path] = None) -> Path:
+    """Writes the trades file atomically and returns its path.
+
+    One file per account and day range: generating the same range again replaces it,
+    and a prompt already copied for another range keeps pointing at its own trades.
+    """
+    folder = folder or IMPORTS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    days = sorted(r["entry_dt"].date() for r in records)
+    path = folder / f"trades_{data['account']}_{days[0].isoformat()}_{days[-1].isoformat()}.json"
+    fd, tmp = tempfile.mkstemp(dir=str(folder), prefix=".trades_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, ensure_ascii=False, allow_nan=False)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def build_native_prompt(path: Path) -> str:
+    """Short prompt: the client passes a path, it never reads or copies a price."""
+    return (
+        "Draw my closed trades on TradingView.\n"
+        "\n"
+        "Call the draw_trades tool of the TradingView MCP (tradingview-mcp) ONCE with:\n"
+        f'  file: "{path.resolve().as_posix()}"\n'
+        "\n"
+        "The tool sets the symbol and timeframe, loads the history, draws, checks every\n"
+        "drawing and skips the trades that are already there. Do not open the file, do not\n"
+        "draw anything yourself and do not delete anything.\n"
+        "\n"
+        'When it finishes, reply with the text of its "summary" field exactly as it is.\n'
+        "If the call fails, show the error message and stop. If draw_trades does not exist,\n"
+        "say that tradingview-mcp has to be updated and stop.\n"
+    )
+
+
+def generate_prompt(
+    filtered: list[dict[str, Any]], config: dict[str, Any], expected_account: Optional[str] = None
+) -> str:
+    """What the "Generate" action copies: the short native prompt, or the lines one.
+
+    Native mode reads ticks from MT5, so call it from the thread that owns the terminal.
+    expected_account guards against the terminal having switched accounts since the
+    trades were loaded: their ids would be filed under the wrong account.
+    """
+    mode = config.get("draw_mode", "native")
+    if mode == "lines":
+        return build_prompt(filtered, config)
+    if mode != "native":
+        raise ValueError(f'draw_mode in config.json must be "native" or "lines", not "{mode}"')
+    account = account_key()
+    if account is None:
+        raise RuntimeError("MetaTrader 5 is not logged in: reconnect and try again")
+    if expected_account is not None and account != expected_account:
+        raise RuntimeError("The MetaTrader 5 account changed since the week was loaded: reconnect")
+    attach_reach(filtered, config)
+    path = write_import(build_import(filtered, config, account), filtered)
+    log("OK", f"Trades file written: {path}")
+    return build_native_prompt(path)
+
+
+# ----------------------------------------------------------------------
+# Line-drawing prompt (draw_mode "lines", the fallback method)
 # ----------------------------------------------------------------------
 def _round2(x: float) -> float:
     return round(float(x), 2)
@@ -1086,7 +1279,7 @@ def build_prompt(filtered: list[dict[str, Any]], config: dict[str, Any]) -> str:
         "\n"
         "2. STOP LOSS LINE (horizontal at precio_sl):\n"
         "   precio_sl is the ORIGINAL stop loss you set (the trade's fixed risk).\n"
-        "   If no SL was ever set, precio_sl is the actual exit price instead.\n"
+        "   If no valid SL was found, precio_sl is a default distance from the entry.\n"
         "   - point:  { time: ts_entrada_s_utc, price: precio_sl }\n"
         "   - point2: { time: ts_salida_s_utc,  price: precio_sl }\n"
         "   - linecolor: \"#FF0000\" (red) ; linewidth: 3 ; linestyle: 0 (solid)\n"
@@ -1243,7 +1436,7 @@ def main() -> int:
         show_summary(label, filtered, monday_start)
         show_timestamps_detail(filtered)
 
-        prompt = build_prompt(filtered, config)
+        prompt = generate_prompt(filtered, config)
         clipboard_ok = copy_to_clipboard(prompt)
 
         n_trades = len(filtered)
