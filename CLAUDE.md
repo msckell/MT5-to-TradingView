@@ -59,6 +59,7 @@ orientar a un agente de IA que va a tocar el código, no para explicar el produc
 ├─ tests/                    unittest, sin MT5 ni TV: python -m unittest discover tests
 ├─ tools/install.ps1 · tools/make_logo.py
 ├─ docs/design/              el design canvas del que sale la GUI Qt
+├─ docs/media/               video y capturas del README (siempre con trades de demo, nunca reales)
 ├─ assets/                   icon.ico + logo-wide.png / logo-icon.png
 └─ config.example.json · requirements.txt · README.md · LICENSE
 ```

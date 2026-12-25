@@ -4,7 +4,19 @@
 
 After a trading week, reviewing your executions means manually re-plotting every position on the chart. This tool removes that busywork: it reads the week's closed trades straight from the MT5 terminal, reconstructs each position (including the *original* SL and the *final* TP), converts every timestamp to the exact Unix seconds TradingView expects, and hands a file to an MCP tool that draws native, editable long/short positions on the chart.
 
+https://github.com/user-attachments/assets/f3dc6d6a-9f55-40ba-8b22-19b42cce9702
+
+<sub>48 seconds, with sound. Demo trades on real gold candles. The file is also in [`docs/media/trade-link.mp4`](docs/media/trade-link.mp4).</sub>
+
 > **Scope.** Standalone review tool for discretionary XAU/USD trading. It reads from MT5 and produces drawing data — it never places, modifies, or closes orders.
+
+## What's new
+
+- **Native positions.** Trades are drawn with TradingView's own long/short tool instead of loose lines, so you can select, drag and restyle them.
+- **A note on every trade**: target, stop, reach and close, in points.
+- **Reach.** How far price went in your favor before you got out, measured on the broker's ticks.
+- **One tool call.** The app writes a local file and copies a short prompt. The model never copies a price, and every object is checked after it is drawn.
+- **Safe to repeat.** Trades already on the chart are skipped, the edits you made to them stay, and an interrupted import is completed.
 
 ---
 
@@ -36,6 +48,10 @@ flowchart LR
 ## What it draws
 
 Each trade becomes up to three native TradingView objects, all editable and saved with your layout:
+
+![Five demo trades drawn on a one-minute gold chart: long and short positions, their notes and two purple exit lines](docs/media/chart.png)
+
+<sub>TradingView after one import. The trades are made up for the demo; the candles are real.</sub>
 
 - **A long or short position** — your real entry, the *first* stop-loss you set (the original risk, before any trailing) and the *last* take-profit, from the entry candle to the exit candle. Colors are whatever your own long/short tool uses by default. Trades shorter than a minute are drawn two minutes wide so they stay visible.
 - **A note** with four numbers, in points of price movement:
@@ -116,6 +132,8 @@ The app icon ships in `assets/icon.ico` and the installer applies it to the shor
 
 Open MetaTrader 5 and log in, then double-click the **MT5 to TradingView (Trade.LINK)** shortcut created by the installer.
 
+<img src="docs/media/app.png" width="760" alt="The Trade.LINK window with five demo trades loaded and the prompt already copied">
+
 Pick a week and a day range, click **Generate & copy prompt**. The trades show up in the table (entry, exit, side, P&L) and the drawing prompt lands on your clipboard. Open Claude Code, paste with `Ctrl+V`, press Enter — the trades are drawn and you get a short summary (positions, notes and exit lines created, duplicates skipped, estimated levels, errors).
 
 The app is Qt (PySide6), built from the design in `docs/design/`. Every MetaTrader call runs on a worker thread, so the window never freezes while a week loads. The **Log** control in the status bar opens a drawer with the full engine output — that is where a missing SL/TP row shows up.
@@ -142,6 +160,7 @@ python app/mt5_to_tradingview.py # the engine's interactive console menu
 │  └─ make_logo.py           redraws the icon and logos from vector geometry
 ├─ tests/                    unit tests, no MT5 or TradingView needed
 ├─ docs/design/              the design canvas the Qt app is built from
+├─ docs/media/               the video and screenshots of this README (demo trades)
 ├─ imports/                  generated trade files (gitignored)
 ├─ assets/                   icon.ico + logo PNGs (see assets/README.md)
 ├─ config.example.json       copy to config.json (gitignored) and edit
