@@ -4,7 +4,7 @@ MT5 -> TradingView (Trade.LINK) — desktop app (Qt).
 The Qt front-end built from the Trade.LINK design canvas (docs/design/). It
 drives the same engine as the console fallback (mt5_to_tradingview.py): pick a
 week, pick a range, and the drawing prompt is built and copied to the clipboard,
-ready to paste into Claude Code.
+ready to paste into your AI agent.
 
 The Tkinter app (gui.py) is kept as a dependency-free fallback.
 
@@ -1509,7 +1509,7 @@ class MainWindow(QWidget):
                                + ("" if exits == 1 else "s"))
         if engine.copy_to_clipboard(prompt):
             self.set_status("ok", "Prompt copied", f"{len(prompt):,} chars",
-                            "— paste into Claude Code")
+                            "— paste into your AI agent")
         else:
             self.set_status("warn", "Clipboard unavailable",
                             hint="— prompt saved to a file, see the log")

@@ -923,7 +923,7 @@ def show_summary(label: str, filtered: list[dict[str, Any]], monday_start: datet
     print(f"Total: {len(filtered)} trades | Profit: ${total_profit:+.2f}")
     print(f"SL/TP defaults applied: {sl_tp_defaults} trades")
     print(f"Exit lines to draw: {exit_lines} trades")
-    print("Preparing prompt for Claude Code...")
+    print("Preparing the prompt...")
 
 
 def show_timestamps_detail(filtered: list[dict[str, Any]]) -> None:
@@ -1445,12 +1445,12 @@ def main() -> int:
 
         if clipboard_ok:
             log("OK", f"Prompt copied to clipboard ({len(prompt):,} characters)")
-            log("INFO", "Paste into Claude Code with Ctrl+V and press Enter")
+            log("INFO", "Paste into your AI agent with Ctrl+V and press Enter")
         else:
             log(
                 "INFO",
                 "The prompt opened in Notepad. Select all (Ctrl+A), copy (Ctrl+C) "
-                "and paste into Claude Code.",
+                "and paste into your AI agent.",
             )
         return 0
     finally:

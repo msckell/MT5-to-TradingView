@@ -4,7 +4,7 @@
 
 After a trading week, reviewing your executions means manually re-plotting every position on the chart. This tool removes that busywork: it reads the week's closed trades straight from the MT5 terminal, reconstructs each position (including the *original* SL and the *final* TP), converts every timestamp to the exact Unix seconds TradingView expects, and hands a file to an MCP tool that draws native, editable long/short positions on the chart.
 
-https://github.com/user-attachments/assets/f3dc6d6a-9f55-40ba-8b22-19b42cce9702
+https://github.com/user-attachments/assets/bd200c86-db28-436c-9b6e-b7cb3e7a49ac
 
 <sub>48 seconds, with sound. Demo trades on real gold candles. The file is also in [`docs/media/trade-link.mp4`](docs/media/trade-link.mp4).</sub>
 
@@ -36,14 +36,14 @@ flowchart LR
     A --> C[app/mt5_to_tradingview.py]
     B --> C
     C -->|pairs deals · resolves SL/TP ·<br/>converts timezones · reads ticks| D[Trades file, local JSON<br/>+ short prompt on the clipboard]
-    D --> E[Claude Code<br/>+ TradingView MCP]
+    D --> E[Your AI agent<br/>+ TradingView MCP]
     E -->|one draw_trades call| F[TradingView chart<br/>native positions · notes · exit lines]
 ```
 
 1. **An Expert Advisor (`mql5/SLTPLogger.mq5`)** runs on the MT5 chart and appends every stop-loss / take-profit change to a CSV, keyed by `position_id`. MT5's deal history doesn't retain the *original* SL once a position is closed, so this log is what lets the tool recover the real risk levels afterwards.
 2. **`app/mt5_to_tradingview.py`** connects to the terminal, fetches the closed XAU/USD deals for the chosen business week, and pairs entry/exit deals into complete trades. For each one it resolves the entry, exit, SL and TP (falling back to configurable distances when no valid level can be recovered), its reach from the broker's ticks, and an optional "exit line".
 3. **Timestamps** are the tricky part. MT5 encodes deal times as server-local time labelled as UTC. The tool works out the broker's GMT offset for each trade's own date (ICMarkets' server clock is New York time + 7h, so it follows the US DST calendar: GMT+3 while New York is on DST, GMT+2 otherwise; the current value is cross-checked against a live tick) and converts everything to true Unix **seconds** UTC — the unit TradingView's drawing API expects.
-4. **The result is a local JSON file plus a short prompt** copied to the clipboard (with a Notepad fallback). You paste it into Claude Code (the recommended client, any MCP client works) and it makes a single `draw_trades` call with the path of the file. The model never reads or copies a price: the tool draws, checks every object against the file and returns a summary.
+4. **The result is a local JSON file plus a short prompt** copied to the clipboard (with a Notepad fallback). You paste it into your AI agent (Claude Code, Codex or any other that runs MCP servers) and it makes a single `draw_trades` call with the path of the file. The model never reads or copies a price: the tool draws, checks every object against the file and returns a summary.
 
 ## What it draws
 
@@ -94,7 +94,7 @@ In `lines` mode the generated prompt still draws sequentially in small batches.
 - Windows with **MetaTrader 5** (terminal logged into an account)
 - **Python 3.10+**
 - Python packages: see [`requirements.txt`](requirements.txt) — `MetaTrader5`, `pytz`, `pyperclip`
-- [Claude Code](https://claude.com/claude-code) **(recommended)** with the [`tradingview-mcp`](https://github.com/tradesdontlie/tradingview-mcp) server configured — or any MCP-capable client that can run that server. The native mode needs a build of that server that includes the `draw_trades` tool; with one that doesn't, set `"draw_mode": "lines"`
+- An AI agent that runs MCP servers, such as [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex), with the [`tradingview-mcp`](https://github.com/tradesdontlie/tradingview-mcp) server configured. The tool is tested with Claude Code. The native mode needs a build of that server that includes the `draw_trades` tool; with one that doesn't, set `"draw_mode": "lines"`
 - The TradingView desktop app
 - The `mql5/SLTPLogger.mq5` Expert Advisor attached and running in the MT5 desktop app while you trade (see [Why the Expert Advisor](#why-the-expert-advisor-and-what-you-need-to-run-it))
 
@@ -109,7 +109,7 @@ In `lines` mode the generated prompt still draws sequentially in small batches.
    Add `-Desktop` to drop a copy of the shortcut on your Desktop.
 2. Edit `config.json` for your setup — in particular `sltp_log_path`, which points at your MT5 `Common\Files\sltp_log.csv`.
 3. Attach `mql5/SLTPLogger.mq5` to a chart in MT5 (compile it in MetaEditor first). It starts logging SL/TP changes to the CSV.
-4. Set up the `tradingview-mcp` server in Claude Code following [its instructions](https://github.com/tradesdontlie/tradingview-mcp).
+4. Set up the `tradingview-mcp` server in your AI agent following [its instructions](https://github.com/tradesdontlie/tradingview-mcp).
 
 The app icon ships in `assets/icon.ico` and the installer applies it to the shortcut. It is generated from vector geometry by [`tools/make_logo.py`](tools/make_logo.py) — seven frames from 16 to 256 px, each drawn at its own size rather than downscaled — so if you change the mark, re-run that script and then `tools/install.ps1` to refresh the shortcut. See [`assets/README.md`](assets/README.md).
 
@@ -134,7 +134,7 @@ Open MetaTrader 5 and log in, then double-click the **MT5 to TradingView (Trade.
 
 <img src="docs/media/app.png" width="760" alt="The Trade.LINK window with five demo trades loaded and the prompt already copied">
 
-Pick a week and a day range, click **Generate & copy prompt**. The trades show up in the table (entry, exit, side, P&L) and the drawing prompt lands on your clipboard. Open Claude Code, paste with `Ctrl+V`, press Enter — the trades are drawn and you get a short summary (positions, notes and exit lines created, duplicates skipped, estimated levels, errors).
+Pick a week and a day range, click **Generate & copy prompt**. The trades show up in the table (entry, exit, side, P&L) and the drawing prompt lands on your clipboard. Open your AI agent, paste with `Ctrl+V`, press Enter — the trades are drawn and you get a short summary (positions, notes and exit lines created, duplicates skipped, estimated levels, errors).
 
 The app is Qt (PySide6), built from the design in `docs/design/`. Every MetaTrader call runs on a worker thread, so the window never freezes while a week loads. The **Log** control in the status bar opens a drawer with the full engine output — that is where a missing SL/TP row shows up.
 

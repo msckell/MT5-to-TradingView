@@ -4,7 +4,7 @@ MT5 -> TradingView (Trade.LINK) — desktop app (main entry point).
 A Tkinter front-end over the same engine as the console fallback
 (mt5_to_tradingview.py). No extra dependencies — Tkinter ships with Python.
 Pick a week and a day range, click Generate, and the drawing prompt is built
-and copied to your clipboard, ready to paste into Claude Code.
+and copied to your clipboard, ready to paste into your AI agent.
 
 Run:
     pythonw app/gui.py        (or double-click the "MT5 to TradingView" shortcut)
@@ -411,7 +411,7 @@ class MT5GUI:
             if copied:
                 self._flash_button("Copied ✓", GREEN)
                 self._set_footer(f"Prompt copied ({len(prompt):,} chars) — "
-                                 f"paste into Claude Code (Ctrl+V).", ok=True)
+                                 f"paste into your AI agent (Ctrl+V).", ok=True)
             else:
                 self._set_footer("Clipboard unavailable — prompt saved to file (see log).",
                                  ok=None)
