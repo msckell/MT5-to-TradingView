@@ -4,7 +4,7 @@
 
 After a trading week, reviewing your executions means manually re-plotting every position on the chart. This tool removes that busywork: it reads the week's closed trades straight from the MT5 terminal, reconstructs each position (including the *original* SL and the *final* TP), converts every timestamp to the exact Unix seconds TradingView expects, and hands a file to an MCP tool that draws native, editable long/short positions on the chart.
 
-https://github.com/user-attachments/assets/854e50b6-5508-4176-9607-7f10b7a9c0b0
+https://github.com/user-attachments/assets/1bfa843f-a678-4bbc-9f31-fadfc5a07f79
 
 <sub>48 seconds, with sound. Demo trades on real gold candles. The file is also in [`docs/media/trade-link.mp4`](docs/media/trade-link.mp4).</sub>
 
